@@ -382,8 +382,15 @@ def images(args, evidence):
 	def check_image(source, output, width, height):
 		field = plotter.read_density(source, width, height)
 		low, high = float(field.min()), float(field.max())
-		expected = np.zeros((height, width), dtype=np.uint8) if high == low else \
-			np.flipud(np.floor(255 * (field.reshape(height, width) - low) / (high - low) + .5)).astype(np.uint8)
+		if high == low:
+			expected = np.zeros((height, width), dtype=np.uint8)
+		else:
+			# A common power of two keeps the span and its 8-bit multiple in FP64 range.
+			shift = -math.frexp(max(abs(low), abs(high)))[1]
+			field = np.ldexp(field, shift)
+			low, high = math.ldexp(low, shift), math.ldexp(high, shift)
+			levels = 255 * (field.reshape(height, width) - low) / (high - low)
+			expected = np.flipud(np.floor(levels + .5)).astype(np.uint8)
 		with Image.open(output) as image:
 			require(image.mode == "L" and image.size == (width, height), f"{output}: invalid grayscale mode/dimensions")
 			require(np.max(np.abs(np.asarray(image).astype(np.int16) - expected.astype(np.int16))) <= 1,
@@ -412,6 +419,14 @@ def images(args, evidence):
 	invoke([fixture / "constant-0.dat", fixture / "constant-0.png", 2, 2])
 	with Image.open(fixture / "constant-0.png") as image:
 		require(not np.asarray(image).any(), "constant field must be black")
+	# Both fields give the same four pixels, independently of the exporter.
+	reference = fixture / "large-reference.png"
+	Image.frombytes("L", (2, 2), bytes((128, 255, 0, 64))).save(reference)
+	for name, values in (("large-positive", "0\n2.5e306\n5e306\n1e307\n"),
+		("large-signed", "-1e308\n-5e307\n0\n1e308\n")):
+		source = fixture / (name + ".dat")
+		source.write_text(values)
+		check_image(source, reference, 2, 2)
 	invoke([fixture / "a-#.dat", fixture / "missing-#.png", 2, 2, 0, 1, 1],
 		contains="PFC_PLOT generated=1 missing=1")
 	invoke([fixture / "absent-#.dat", fixture / "absent-#.png", 2, 2, 0, 1, 1], success=False)
